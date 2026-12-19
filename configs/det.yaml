@@ -1,0 +1,42 @@
+# Stage 1 region detector (cascade arm).
+version: 1
+
+model: yolo26n.pt
+imgsz: 640                 # 640 only for the fast path; the 960 fine-tune is deferred
+epochs: 60
+patience: 15
+# PINNED for reproducibility, never -1. AutoBatch probes FREE VRAM, which varies
+# between runs, so at seed 0 on identical data it resolved to 12 on one run and 11
+# on the next and the epoch-1 loss differed. Both arms were trained that way, so
+# neither was reproducible. 24 is chosen on merit, not back-fitted: a throughput probe at
+# 640 measured 137.7 img/s at batch 24 against 100.2 at batch 9, peak 3.52 of 8 GB.
+# Both arms use this same value so the LR schedule is identical across them.
+batch: 24
+cache: false               # 16.5 GB of images; caching would not fit in 32 GB RAM
+workers: 10
+seed: 0
+device: 0
+project: runs/det
+name: yolo26n_640
+
+# Reported before any full run; the trial itself is 2 epochs on the real dataset.
+timing_trial_epochs: 2
+
+gates:
+  # Head and hand recall are the cascade's ceiling -- a region the detector
+  # misses can never be classified, whatever Stage 2 scores.
+  head_recall: 0.80
+  hand_recall: 0.80
+  # torso is reported ungated. Below ~0.70 vest compliance is detector-limited
+  # rather than classifier-limited, which changes how vest F1 should be read.
+  torso_recall_advisory: 0.70
+
+val:
+  conf: 0.001
+  iou: 0.7
+  max_det: 300
+
+deferred:
+  imgsz_960_finetune: false
+  single_stage_baseline: false
+  roboflow_split_leakage_run: false

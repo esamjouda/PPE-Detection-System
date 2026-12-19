@@ -1,0 +1,96 @@
+# The single-stage baseline the architecture comparison rests on.
+#
+# STATUS-PAIR convention, 11 classes. This supersedes the 9-class "parts" schema
+# (data/single/736122350ed2), which was a strawman: no applied PPE system detects
+# `face` and `helmet` as separate parts and then reasons about them. The status
+# pair is what the field actually builds -- Ultralytics' Construction-PPE dataset
+# pairs worn gear with no_helmet/no_gloves/no_boots/no_goggle, Roboflow
+# PPE-Combined uses it, and Nath's Approach-2, the single-stage design that beat
+# the cascade 72.3 to 67.9, was a status convention. A cascade that only wins
+# against the parts schema has not won.
+#
+# `face` is dropped. It is not a PPE item, it is not needed for association, and
+# its only effect is to generate the head-face confusion the project claims to
+# fix -- including it would manufacture the failure being measured.
+version: 2
+
+classes:
+  - person
+  - helmet
+  - no_helmet
+  - mask
+  - no_mask
+  - goggles
+  - no_goggles
+  - gloves
+  - no_gloves
+  - vest
+  - no_vest
+
+# Boxes come from the SAME region derivation the cascade uses -- same per-source
+# transforms, same merge, same split, same representatives and caps -- so the
+# only variable between the two arms is the head, not the geometry.
+emission:
+  # region -> item -> (positive class, negative class)
+  head:
+    helmet: [helmet, no_helmet]
+    mask: [mask, no_mask]
+    eye_protection: [goggles, no_goggles]
+  hand:
+    gloves: [gloves, no_gloves]
+  torso:
+    vest: [vest, no_vest]
+  # person emits its own class and carries no item
+  person_class: person
+
+  # THE CRITICAL RULE. Three-state labels map as:
+  #     item = 1        -> positive class box on the region
+  #     item = 0        -> negative class box on the region
+  #     item = UNKNOWN  -> NOTHING is emitted for that item
+  #
+  # UNKNOWN emitting nothing is the detector equivalent of masked BCE. If a
+  # source never annotates masks, its heads must produce no mask-related box at
+  # all rather than a `no_mask` box the annotation does not support. Emitting
+  # `no_mask` there would reproduce the unknown-as-negative bug at detection
+  # level, where there is no validity mask to catch it -- and it would hand the
+  # baseline tens of thousands of fabricated negatives.
+  emit_unknown: false
+
+train:
+  model: yolo26n.pt
+  imgsz: 640
+  epochs: 60
+  patience: 15
+  # PINNED for reproducibility, never -1. The S1.6 determinism check failed with
+  # `batch: -1`: AutoBatch probes FREE VRAM, which varies between runs, and
+  # resolved to 12 then 11 on identical data at seed 0 -- so epoch-1 loss differed
+  # and the run was not reproducible. The cascade's detector was trained the same
+  # way, so neither arm was.
+  #
+  # 24 is chosen on merit rather than back-fitted to what AutoBatch happened to
+  # pick: a throughput probe at 640 measured 137.7 img/s at batch 24 against 100.2 at
+  # batch 9, peak 3.52 of 8 GB. MUST equal configs/det.yaml's batch -- a batch
+  # change alters the effective LR schedule, and "same schedule" is the control
+  # that makes the two arms comparable.
+  batch: 24
+  cache: false
+  workers: 10
+  # Single seed for the first baseline run, fixed and recorded. Additional seeds
+  # only if the result is inconclusive -- a 4-hour run per seed is not spent
+  # until there is a margin worth resolving.
+  seed: 0
+  seeds_if_inconclusive: [1, 2]
+  device: 0
+  project: runs/single
+  name: yolo26n_status640
+
+eval:
+  # item -> the class pair that decides it
+  item_pair:
+    helmet: [helmet, no_helmet]
+    mask: [mask, no_mask]
+    eye_protection: [goggles, no_goggles]
+    gloves: [gloves, no_gloves]
+    vest: [vest, no_vest]
+  iou: 0.5
+  conf: [0.05, 0.15, 0.30]

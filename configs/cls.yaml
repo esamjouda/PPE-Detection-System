@@ -1,0 +1,75 @@
+# Stage 2 classifiers. All three are a validity gate plus
+# item sigmoids under masked BCE -- one loss implementation, uniform
+# thresholding. This replaces an earlier softmax/sigmoid mix.
+version: 1
+
+crops:
+  # The jitter is the train/test distribution match: at
+  # inference the classifier receives detector boxes, which are offset and
+  # mis-scaled. Training on tight ground-truth crops destroys accuracy with no
+  # visible symptom. Inference uses the same padding and no jitter.
+  input_size: 128           # pilot: MobileNetV3-Small @128 for all three regions
+  padding: 0.20
+  jitter: 0.10              # +/-10% on x, y, w, h independently, train fold only
+
+negatives:
+  # The validity gates cannot train without negatives. Full hard-negative
+  # mining from detector false positives is deferred; these
+  # are the seed.
+  cross_region_per_image: 2   # a hand crop is an is_head negative
+  background_per_image: 1     # patches overlapping no annotated region
+  background_on_empty: false
+
+model:
+  backbone: mobilenetv3_small_100    # timm
+  pretrained: true
+  heads:                    # index 0 is always the validity gate
+    head:  [is_head, helmet, mask, eye_protection]
+    hand:  [is_hand, gloves]
+    torso: [is_torso, vest]
+
+train:
+  # 45/12 rather than 30/6: the first head_cls run stopped at epoch 13 holding
+  # epoch 7's weights while a 30-epoch run was still improving at epoch 28. The
+  # selection metric is the worst margin to any item's gate, which is noisier
+  # than a mean and needs the headroom.
+  epochs: 45
+  patience: 12
+  batch_size: 128
+  optimizer: adamw
+  lr: 3.0e-4
+  weight_decay: 0.01
+  scheduler: cosine
+  warmup_epochs: 3
+  precision: bf16           # SM 8.6
+  workers: 10
+  seed: 0
+  augment:
+    hflip: 0.5
+    color_jitter: 0.2
+    random_erasing: 0.25
+
+thresholds:
+  # The gate and the items are tuned on different objectives, deliberately.
+  #
+  # A gate's costs are asymmetric: rejecting a real head drops that worker from
+  # the verdict entirely, while accepting a non-head yields a phantom verdict that
+  # temporal voting can absorb. F1 weights those errors equally, so the gates are
+  # pinned to a recall floor instead and the resulting false-accept rate is
+  # reported rather than optimised away.
+  gate_min_recall: 0.98
+  item_objective: f1
+
+gates:
+  # Minimum F1 targets per label.
+  per_label_f1: 0.90
+  eye_protection_f1: 0.85   # binding constraint: 1.5x gate margin, 21.2% off-domain
+  # eye_protection is adjudicated on TEST (larger positive count -> tighter CI);
+  # val is used for early stopping and threshold selection only.
+  adjudicate_on: test
+
+# Deferred; kept so the variants slot in without rewrites.
+deferred:
+  backbones: [tf_efficientnetv2_s, convnext_tiny, resnet50]
+  hard_negative_mining: true
+  traditional_ml_baselines: [hog_svm, hsv_hist_svm]

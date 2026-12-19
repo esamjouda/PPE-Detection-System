@@ -1,0 +1,59 @@
+# Fused multi-label detector (architecture-comparison arm).
+#
+# Schedule is deliberately identical to configs/det.yaml and
+# configs/single_stage.yaml -- same backbone, resolution, batch, seed, epochs and
+# patience -- so the three-arm comparison measures the label scheme rather than
+# the training budget. Anything changed here changes what the comparison means.
+version: 1
+
+model: yolo26n.pt
+imgsz: 640
+epochs: 60
+patience: 15
+batch: 24                  # pinned, never -1; identical to both baseline arms
+cache: false
+workers: 10
+seed: 0
+device: 0
+project: runs/fused
+name: yolo26n_fused640
+
+# Weight on the masked item term relative to the region term inside the cls
+# loss; both are then scaled by ultralytics' hyp.cls.
+#
+# Set from the 1-epoch smoke, not from an init-time estimate. At gain 5.0 the
+# smoke reported cls_loss ~54 against the baseline detector's 2.71 at epoch 1, with
+# box_loss unchanged: on batches carrying positive item labels the item term ran
+# ~9.1 against a region term of ~8.5, so items were outweighing detection 5:1.
+#
+# Region recall is what bounds this entire system (torso 0.362, hand 0.596), so
+# items must not dominate it. At 1.0 the item term sits near 1.8 against region
+# 8.5 -- present in the gradient, not steering it.
+#
+# Batches with no positive items give an item term of exactly 0 and a cls_loss
+# of ~4.3, which is the region half alone and is correct, not a fault.
+item_gain: 1.0
+
+# Region class weighting is ENABLED for this arm and is not present in either baseline
+# arm. This was an explicit decision to optimise for the best achievable result
+# rather than for clean attribution, so a win here is "label scheme and/or class
+# weighting". `--no-class-weights` runs the ablation that separates them.
+class_weighting: true
+
+# Two further deviations, both aimed at the region-recall bottleneck that bounds
+# this whole system (torso 0.362, hand 0.596 at conf 0.15). Both were requested
+# explicitly, for results rather than attribution.
+#
+# cls_gain: ultralytics default is 0.5. Doubling it weights classification
+# against localisation, which is where the rare classes lose. Note it scales the
+# region AND item halves together, since both live in the cls term.
+cls_gain: 1.0
+# tal_topk: default 10. The assigner may make this many anchors positive per GT;
+# raising it hands rare and small objects more positive anchors, and torso is
+# both. Changes assignment for every class, so it is a genuine deviation.
+tal_topk: 13
+
+val:
+  conf: 0.001
+  iou: 0.7
+  max_det: 300

@@ -1,0 +1,8 @@
+ultralytics>=8.4
+torch>=2.0
+timm>=0.9
+opencv-python
+numpy
+PyYAML
+scikit-learn   # figures (scripts/generate_figures.py)
+onnxruntime    # optional: ONNX export check (src/ppe/export_edge.py)

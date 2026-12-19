@@ -1,0 +1,188 @@
+# Per-source region derivation. Transforms are per SOURCE,
+# never a global constant.
+#
+# Transform convention (measured per source):
+#   region_cx = box_cx + cx_off*box_w      region_w = w_sc*box_w
+#   region_y1 = box_y1 + y_off*box_h       region_h = h_sc*box_h
+#
+# `role`:
+#   detect  - emits a detection box for `region`, and its item label
+#   label   - contributes an item label only (no detection box); used where the
+#             source already annotates that region directly, so emitting a
+#             second box would stack duplicates on the same pixels
+#   drop    - excluded entirely
+#
+# Every number was measured by the region-transform analysis.
+
+version: 1
+regions: [person, head, hand, torso]        # detection class ids 0..3
+
+# IoU above which two derived boxes of the SAME region in the same image are
+# merged, keeping the higher-priority one. Necessary because e.g. CPPE-5
+# annotates Mask, Goggles and Face_Shield on one face -> three head boxes.
+#
+# Lowered 0.55 -> 0.45 for the final model. Measured over all 120,099 head boxes, pairs
+# overlapping another head in the same image: 782 at IoU>0.30 (0.65%), 304 at
+# >0.40, 92 at >0.50. The corpus is clean overall -- but cppe5 alone contributes
+# 242 / 202 / 78 of those from only 1,322 boxes, because its three face classes
+# are transformed with h_sc 2.209 / 3.092 / 1.132 and land too far apart to
+# merge at 0.55. 0.45 absorbs ~212 more stacked pairs.
+# VERIFY on rebuild: SHWD averages 40 heads/image; adjacent CCTV heads sit side
+# by side rather than nested, so they should not reach 0.45 IoU. Count merges
+# per source and check SHWD did not lose real heads.
+merge_iou: 0.45
+priority: {identity: 3, direct: 2, yunet: 1, fixed_stageA: 1}
+
+sources:
+
+  roboflow_ppe_combined:
+    # Block-diagonal: no image carries two different PPE items, so these never
+    # stack. The AR-0.88 convention proxy for Hardhat is DISABLED (18.5% error,
+    # r=-0.064) -- see build.hardhat_mode.
+    dense_items: []                          # explicit NO-X classes only
+    classes:
+      Person:           {role: detect, region: person, tf: identity}
+      NO-Hardhat:       {role: detect, region: head,  tf: identity,                       item: {helmet: 0}}
+      Hardhat:          {role: detect, region: head,  tf: [0.000, 0.950,  0.250, 1.350], item: {helmet: 1}, method: fixed_stageA}
+      Mask:             {role: detect, region: head,  tf: [0.001, 1.095, -0.075, 1.055], item: {mask: 1},   method: fixed_stageA}
+      NO-Mask:          {role: detect, region: head,  tf: [0.000, 1.352, -0.248, 1.279], item: {mask: 0},   method: fixed_stageA}
+      Goggles:          {role: detect, region: head,  tf: [0.012, 1.026, -0.790, 2.432], item: {eye_protection: 1}, method: fixed_stageA}
+      NO-Goggles:       {role: detect, region: head,  tf: [0.005, 1.013, -0.802, 2.499], item: {eye_protection: 0}, method: fixed_stageA}
+      Gloves:           {role: detect, region: hand,  tf: identity, item: {gloves: 1}}
+      NO-Gloves:        {role: detect, region: hand,  tf: identity, item: {gloves: 0}}
+      Safety Vest:      {role: detect, region: torso, tf: identity, item: {vest: 1}}
+      NO-Safety Vest:   {role: detect, region: torso, tf: identity, item: {vest: 0}}
+      Fall-Detected:    {role: drop}
+      Ladder:           {role: drop}
+      Safety Cone:      {role: drop}
+
+  sh17:
+    # Densely annotated: 97.0% of YuNet-detected faces fall inside an annotated
+    # head box. Absence of a helmet/glasses/mask box on an annotated head
+    # is therefore informative, so these items may be derived as 0.
+    # `vest` added for the final model. Audited manually: 12 random SH17
+    # images carrying a person box and no safety-vest box were rendered and none
+    # shows a hi-vis vest. SH17 is stock work/industry imagery, so low vest
+    # prevalence is a fact about the domain, not a gap in the labelling.
+    # Yields ~12,800 vest negatives against 783 corpus-wide before.
+    dense_items: [helmet, mask, eye_protection, gloves, vest]
+    classes:
+      person:            {role: detect, region: person, tf: identity}
+      head:              {role: detect, region: head,   tf: identity}
+      hands:             {role: detect, region: hand,   tf: identity, item: {gloves: 0}}
+      # gloves and hands are largely disjoint populations here (only 41 of 2,790
+      # gloves are co-annotated inside a hands box), so gloves emits its own hand
+      # box rather than relabelling one.
+      gloves:            {role: detect, region: hand,   tf: [-0.010, 0.951, 0.021, 0.940], item: {gloves: 1}, method: direct, low_confidence: true, n: 41}
+      safety-vest:       {role: detect, region: torso,  tf: identity, item: {vest: 1}}
+      safety-suit:       {role: detect, region: torso,  tf: [0.000, 1.052, -0.169, 1.213], method: direct}
+      medical-suit:      {role: detect, region: torso,  tf: [-0.001, 1.040, -0.317, 1.318], method: direct}
+      helmet:            {role: label,  region: head, item: {helmet: 1}}
+      # CORRECTION. `glasses` was mapped to eye_protection=1, which
+      # put prescription spectacles into a PPE compliance item. The measured
+      # consequence: SH17 scored F1 0.650 on eye_protection while CHVG (`glass`)
+      # scored 0.977 and CPPE-5 (`Goggles`/`Face_Shield`) 0.925 -- the item was
+      # two visual concepts, and 1,945 of SH17's 2,079 eye_protection instances
+      # were the wrong one. Value -1 MASKS the item to UNKNOWN: spectacles are
+      # neither PPE eyewear nor evidence of its absence, so they must suppress
+      # SH17's dense rule rather than become negatives under it.
+      glasses:           {role: label,  region: head, item: {eye_protection: -1}}
+      face-guard:        {role: label,  region: head, item: {eye_protection: 1}}
+      face-mask-medical: {role: label,  region: head, item: {mask: 1}}
+      face:              {role: drop}      # would duplicate `head`
+      ear:               {role: drop}
+      ear-mufs:          {role: drop}      # not a target item
+      shoes:             {role: drop}
+      foot:              {role: drop}
+      tools:             {role: drop}
+
+  shwd:
+    # `hat` boxes here ALREADY delimit the head (AR 0.84, h_sc 0.910).
+    # They must NOT receive the 0.575 hardhat expansion. `person` denotes a bare
+    # head, not a body (99.4% face coverage, median box 21x25px).
+    dense_items: [helmet]
+    classes:
+      person: {role: detect, region: head, tf: identity,                        item: {helmet: 0}}
+      hat:    {role: detect, region: head, tf: [0.002, 0.960, 0.143, 0.910], item: {helmet: 1}, method: yunet}
+      dog:    {role: drop}                 # 3 instances, annotation error
+
+  shel5k:
+    dense_items: [helmet]
+    classes:
+      person_with_helmet: {role: detect, region: person, tf: identity}
+      person_no_helmet:   {role: detect, region: person, tf: identity}
+      head_with_helmet:   {role: detect, region: head,   tf: identity, item: {helmet: 1}}
+      head:               {role: detect, region: head,   tf: identity, item: {helmet: 0}}
+      helmet:             {role: label,  region: head,   item: {helmet: 1}}   # redundant with head_with_helmet
+      face:               {role: drop}     # measured against head_with_helmet; not poolable with sh17 face
+      person:             {role: drop}     # 8 instances, vestigial
+
+  chvg:
+    # NOT densely annotated: only 38.8% of detected faces sit inside an
+    # annotated head region. Absence therefore means UNKNOWN, so
+    # eye_protection gets no negatives from this source.
+    # `vest` added -- CHV annotates person, vest and helmet-by-colour by
+    # design, so a person with no vest box is a genuine negative. ~1,600 of them.
+    dense_items: [vest]
+    classes:
+      person: {role: detect, region: person, tf: identity}
+      head:   {role: detect, region: head,   tf: identity, item: {helmet: 0}}
+      yellow: {role: detect, region: head,   tf: [0.002, 0.926, 0.349, 1.239], item: {helmet: 1}, method: yunet}
+      white:  {role: detect, region: head,   tf: [0.000, 0.927, 0.380, 1.189], item: {helmet: 1}, method: yunet}
+      red:    {role: detect, region: head,   tf: [0.013, 0.935, 0.381, 1.167], item: {helmet: 1}, method: yunet}
+      blue:   {role: detect, region: head,   tf: [0.001, 0.905, 0.394, 1.121], item: {helmet: 1}, method: yunet}
+      vest:   {role: detect, region: torso,  tf: identity, item: {vest: 1}}
+      glass:  {role: label,  region: head,   item: {eye_protection: 1}}
+
+  cppe5:
+    # `Mask` and `Goggles` DEMOTED from detect to label role.
+    #
+    # They are 1.1% of all head boxes and produce 26% of every head-on-head
+    # overlap in the corpus (242 of 782 pairs at IoU>0.30, 202 of 304 at >0.40).
+    # Cause: extrapolating a head box from a small mask or goggles box needs
+    # h_sc 2.209 and 3.092, and the results scatter far enough that merge_iou
+    # never collapses them. That scatter is what teaches the detector a
+    # multi-modal head-size distribution, which is why it emits two
+    # differently-scaled boxes for one head at inference.
+    #
+    # `label` keeps their item statements (mask=1, eye_protection=1) and stops
+    # them emitting geometry. Face_Shield stays `detect`: h_sc 1.132 is a mild
+    # extrapolation and it is the only cppe5 class whose box approximates a head.
+    dense_items: []
+    classes:
+      Coverall:    {role: detect, region: person, tf: identity}
+      Gloves:      {role: detect, region: hand,   tf: identity, item: {gloves: 1}}
+      Mask:        {role: label,  region: head,   item: {mask: 1}}
+      Goggles:     {role: label,  region: head,   item: {eye_protection: 1}}
+      Face_Shield: {role: detect, region: head,   tf: [-0.003, 1.026, -0.190, 1.132], item: {eye_protection: 1}, method: yunet}
+
+  pictor_v3:
+    dense_items: []
+    classes:
+      class_2: {role: detect, region: person, tf: identity}
+      class_0: {role: detect, region: head,   tf: [-0.006, 0.929, 0.272, 1.489], item: {helmet: 1}, method: yunet}
+      class_1: {role: drop}                # vest: 42 instances on 1.6% of workers
+
+  facemask_detection:
+    dense_items: [mask]
+    classes:
+      with_mask:             {role: detect, region: head, tf: [-0.017, 1.501, -0.599, 1.630], item: {mask: 1}, method: yunet}
+      without_mask:          {role: detect, region: head, tf: [-0.019, 1.512, -0.575, 1.705], item: {mask: 0}, method: yunet}
+      # "improperly worn" is out of scope, so this counts as worn
+      mask_weared_incorrect: {role: detect, region: head, tf: [-0.008, 1.497, -0.538, 1.576], item: {mask: 1}, method: yunet}
+
+  facemask_7553:
+    # No boxes. Crop-level only: the whole image is a head crop.
+    # Framing is 1.67x tighter than pipeline crops and heterogeneous, so
+    # crops are re-framed per image from a detected face rather than used as-is.
+    crop_only: true
+    reframe_from_face: true
+    dense_items: [mask]
+    labels: {with_mask: {mask: 1}, without_mask: {mask: 0}}
+
+  facemask_12k:
+    # Excluded entirely. Faces occupy 77.9% of the crop vs 22.2% for
+    # pipeline crops (3.50x); reconciliation needs negative padding, and 57% of
+    # images are already below the 128px classifier input.
+    exclude: true
+    reason: "3.50x framing mismatch, no context to pad into, 57% below 128px"

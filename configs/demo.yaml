@@ -1,0 +1,64 @@
+MODELS:
+  A:
+    file: yolo2026n_640.pt
+    imgsz: 640
+    label: YOLO26n @640
+  B:
+    file: yolo2026n_960.pt
+    imgsz: 960
+    label: YOLO26n @960
+  V8:
+    file: yolov8n_640.pt
+    imgsz: 640
+    label: YOLOv8n @640
+REGION_TH:
+  A:
+    balanced:
+      person: 0.49
+      head: 0.23
+      hand: 0.44
+    safety:
+      person: 0.32
+      head: 0.4
+      hand: 0.63
+  B:
+    balanced:
+      person: 0.45
+      head: 0.32
+      hand: 0.4
+    safety:
+      person: 0.3
+      head: 0.28
+      hand: 0.63
+  V8:
+    balanced:
+      person: 0.49
+      head: 0.23
+      hand: 0.44
+    safety:
+      person: 0.32
+      head: 0.4
+      hand: 0.63
+  B@1280:
+    balanced:
+      person: 0.47
+      head: 0.35
+      hand: 0.37
+    safety:
+      person: 0.34
+      head: 0.23
+      hand: 0.68
+ITEM_TH:
+  balanced:
+    helmet: 0.145
+    mask: 0.37
+    eye_protection: 0.095
+    gloves: 0.445
+    vest: 0.065
+  safety:
+    helmet: 0.545
+    mask: 0.695
+    eye_protection: 0.445
+    gloves: 0.68
+    vest: 0.265
+CONTAIN_TH: 0.8

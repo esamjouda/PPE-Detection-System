@@ -1,0 +1,29 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Data (already managed in the repo structure with .gitkeep)
+data/*
+!data/.gitkeep
+
+# Virtual environments and tool caches
+.venv/
+venv/
+.pytest_cache/
+
+# Training and evaluation outputs
+runs/
+reports/
+
+# Downloaded base checkpoints (the trained weights in weights/ are kept, via Git LFS)
+*.pt
+!weights/*.pt
+
+# IDEs
+.vscode/
+.idea/
+
+# OS files
+.DS_Store
+Thumbs.db

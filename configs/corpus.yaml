@@ -1,0 +1,153 @@
+# Corpus assembly policy.
+version: 1
+
+paths:
+  raw: data/raw
+  analysis_cache: data/analysis_cache
+  det_out: data/det
+  cls_out: data/cls
+
+dedup:
+  # 64-bit dHash, 7-band multi-index. Lossless at d<=6 (validated against
+  # brute force: 29,810 pairs both ways, 0 missed, 0 extra).
+  hash: dhash64
+  hamming_threshold: 6
+
+  # Train on one representative per near-duplicate cluster. The
+  # corpus is 1.63x redundant and the largest cluster is 3,087 near-identical
+  # CCTV frames, which carry no extra information. Set false to restore
+  # full-frame training without touching any other code.
+  cluster_representatives_only: true
+
+  # Where a cluster is covered by several sources, keep the copy
+  # with the richest labels -- unless that copy is below `min_long_side` while
+  # another candidate is above it, in which case resolution wins. No attempt is
+  # made to transplant labels between copies.
+  representative_policy: richest_labels_unless_resolution_loss
+  min_long_side: 832                 # inference size
+
+split:
+  # Whole clusters assigned to one fold, 0.00% leakage (Roboflow's own split
+  # leaks 46.07%).
+  #
+  # Split history. The first split balanced image count and the 5 PPE items but
+  # NOT the 4 detection classes, which left `person` at 74.2/17.1/8.7 against a
+  # 67/16.5/16.5 target. The second added the region classes as balance
+  # dimensions, with leakage still 0.
+  #
+  # The third balanced the dimensions the CLASSIFIER sees -- each item split into
+  # positives and negatives, counted after label-role boxes and dense-derived
+  # negatives -- rather than item statements attached to detect-role classes.
+  # The second split had already improved every dimension over the first
+  # (eye_protection 67.1/16.5/16.5 against 82.8/8.7/8.5), so nothing was traded
+  # away for class balance; the dimension was simply the wrong quantity, which is
+  # how eye_protection POSITIVES still landed at 71.7/10.3/18.0.
+  # The final split (used here) fixes the grouping itself, not the balance
+  # objective. The dedup built clusters as connected components of the
+  # "Hamming <= 6" graph, which is SINGLE linkage: a component only guarantees
+  # each member is within 6 of SOME other member. Components reached 2,679
+  # frames with internal distances to 37, and 2,497 such components held 5,792
+  # complete-linkage scenes. One representative per component was discarding
+  # 3,295 distinct images.
+  #
+  # The final split uses TWO levels, because one unit cannot do both jobs:
+  #   split unit    = single-linkage component -> leakage 0 by construction
+  #   sampling unit = complete-linkage scene   -> recovers the 3,295
+  # Splitting on scenes would reintroduce leakage: complete linkage bounds cluster
+  # diameter, so two images 5 apart can land in different scenes and then in
+  # different folds.
+  source: analysis_cache/b7d_split.npz
+  folds: [train, val, test]
+
+caps:
+  # No source may supply more than this share of
+  # an item's effective instances. SHWD was at 50.5% of helmet. Applied by
+  # dropping whole scene clusters, never by random instance sampling.
+  max_source_share:
+    helmet: {shwd: 0.40}
+  cap_unit: cluster
+
+scene_sampling:
+  # Scene-based selection replaces the earlier depth-based scarce recovery.
+  #
+  # frames_per_scene: 1. Measured, not assumed. A yield-curve analysis on the
+  # fixed structure under the earlier policy found: cap 3 costs +4.6% epoch time and
+  # buys, in UNIQUE scenes, helmet +1.2% / vest +4.0% / gloves +0.2% /
+  # mask +0.2% / eye_protection +1.0%. It also pushes SHWD's realised helmet
+  # share from 0.429 to 0.468 against a 0.40 limit, because the expansion is
+  # dominated by dense SHWD crowd frames -- which is exactly where the greedy
+  # nearest-centroid matching behind the geometry test is least reliable.
+  # The recovery worth having comes from the chaining fix, not the cap.
+  frames_per_scene: 1
+
+  # Kept because the machinery is measured and correct, and raising
+  # frames_per_scene above 1 must not silently drop these guards.
+  #
+  # A manual audit of 100 rendered frame pairs: where two frames of
+  # one scene disagree on box count, the object was visible but unlabelled in
+  # 96 of 100 -- 95% CI [90.2%, 98.4%] -- and NOT ONE was a genuine entry or exit.
+  # A differing box count is a labelling failure, so the sparser frame is an image
+  # in which a real worker is marked background.
+  expand_kinds: [geometry_moved]     # never count_changed, never both
+  monotone_guard: true               # and never a frame sparser than its own rep
+
+  # Effect of the two filters, measured (boxes per added frame / boxes per
+  # that frame's own representative):
+  #   unrestricted cap 3        11,021 frames   ratio 0.69   <- degradation
+  #   categorical rule only      1,751 frames   ratio 0.98
+  #   + monotone guard           1,517 frames   ratio 1.05   <- clean
+
+crop_filters:
+  # Torso regions must come from scenes containing a person, so that
+  # the classifier's torso distribution matches what the detector will feed it.
+  torso_requires_person:
+    # Sound only where the source annotates people. Roboflow is block-diagonal --
+    # `Person` appears only in its Ladder sub-dataset -- so absence there is an
+    # annotation fact, not a scene fact. Measured: the unrestricted rule deletes 100%
+    # of Roboflow torso crops, including every vest negative in the corpus.
+    enabled: true
+    sources: [sh17, chvg, shel5k, cppe5, pictor_v3]
+
+  torso_product_shot:
+    # The same predicate, tested from pixels, for the sources excluded above.
+    # Measured over 4,231 Roboflow torso instances: a large torso box with no YuNet
+    # face above it flags 12.2% of vest positives against 2.2% of negatives.
+    # Contact sheets show the flagged positives are
+    # catalogue shots, mannequins and spec sheets, while all 17 flagged negatives
+    # were genuine welding scenes -- the face is hidden by a welding mask, not
+    # absent. Catalogue shots exist only for the positive class, so the filter is
+    # restricted to it.
+    enabled: true
+    sources: [roboflow_ppe_combined]
+    positives_only: true
+    min_area_frac: 0.25
+    require_no_face_above: true
+
+sampling:
+  # Mask training data is 78.9% off-domain once facemask_12k is
+  # excluded (~3.7:1). Reweight toward ~2:1 in the sampler. The web data is NOT
+  # discarded -- only its sampling weight is reduced.
+  mask_domain_ratio_target: 2.0
+  industrial_sources: [roboflow_ppe_combined, sh17, shwd, chvg, shel5k, pictor_v3]
+  web_sources: [facemask_7553, facemask_detection, cppe5]
+
+build:
+  # The AR-0.88 convention proxy is disabled (measured: 18.5%
+  # misclassification, point-biserial r=-0.064 -- uninformative). Instead run
+  # YuNet once over Roboflow Hardhat images and use the per-instance implied
+  # head box, falling back to the fixed transform where no face matches.
+  hardhat_mode: per_instance_yunet
+  yunet_model: data/analysis_cache/yunet.onnx
+  yunet_score: 0.75
+  hardhat_fallback_tf: [0.000, 0.950, 0.250, 1.350]
+
+  min_box_px: 8                      # drop degenerate boxes (18 found corpus-wide)
+  link_mode: hardlink                # hardlink | copy ; all data is on one volume
+
+  # An image whose ONLY annotations were dropped classes is not background --
+  # Roboflow `Fall-Detected` boxes bound fallen people, and Safety Cone scenes
+  # contain unannotated workers. Emitting them with an empty label file would
+  # train the detector that visible people are background. Images the source
+  # shipped with no boxes at all are curated negatives and are kept.
+  drop_distractor_only_images: true
+  keep_source_empty_as_background: true
